@@ -1,0 +1,55 @@
+name: Dummy CI and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+      - name: Build dummy assets
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          version=0.1.0
+          if [ "$REF_TYPE" = tag ]; then version="${REF_NAME#v}"; fi
+          python tools/build_dummy.py --version "$version" --commit "$SOURCE_COMMIT" --output work/release
+          cd work/release && sha256sum --check SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dummy-release
+          path: work/release/
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: test-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dummy-release
+          path: release
+      - run: cd release && sha256sum --check SHA256SUMS.txt
+      - name: Publish non-flashable prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --verify-tag --prerelease --title "Dummy $TAG — NOT FLASHABLE" --notes "Public dummy workflow test. No SDK, driver, waveform, key or flashable firmware is included. Test against the local community only." release/*
